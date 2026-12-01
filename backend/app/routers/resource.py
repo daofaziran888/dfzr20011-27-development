@@ -20,6 +20,8 @@ from app.services.photo import PhotoService
 from app.services.species import SpeciesService
 from app.services.marker import MarkerService
 from app.services.report import ReportService
+from app.services.vehicle import VehicleService
+from app.services.vessel_gap import service as vessel_gap_service
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -29,6 +31,115 @@ def require_service(module: str):
     if service is None:
         raise HTTPException(status_code=404, detail=f"未知业务模块：{module}")
     return service
+
+
+# ── 固定路径必须在 /api/{module} 之前注册，否则会被动态路径抢先匹配 ──
+
+@router.get("/dispatch/{entry_id}/vessel-gap")
+def dispatch_vessel_gap(entry_id: int, shift: str | None = Query(default=None)) -> dict[str, Any]:
+    """任务派发查看原缺口：含此前申请、改班对比和已承诺船号。"""
+    detail = vessel_gap_service.dispatch_gaps(entry_id, current_shift=shift)
+    if detail is None:
+        raise HTTPException(status_code=404, detail=f"任务单 {entry_id} 不存在或已归档")
+    return detail
+
+
+@router.get("/dispatch/{entry_id}/vessel-availability")
+def dispatch_vessel_availability(
+    entry_id: int,
+    window: str | None = Query(default=None),
+    station: str = Query(default=""),
+) -> dict[str, Any]:
+    """按任务时段核对船艇；读取失败与确实无船分别返回。"""
+    if store.find("dispatch", entry_id) is None:
+        raise HTTPException(status_code=404, detail=f"任务单 {entry_id} 不存在或已归档")
+    return vessel_gap_service.preview(entry_id, window, station=station)
+
+
+@router.get("/vessel-gap/queue")
+def vessel_gap_queue(
+    shift: str | None = Query(default=None),
+    station: str | None = Query(default=None),
+    only_shift: bool = Query(default=False),
+) -> dict[str, Any]:
+    """仍等船的回执；值守员回到手机先看这里。"""
+    items = vessel_gap_service.queue(shift=shift, station=station, only_shift=only_shift)
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/vehicle/{entry_id}/vessel-gap-queue")
+def vehicle_gap_queue(
+    entry_id: int,
+    shift: str | None = Query(default=None),
+) -> list[dict[str, Any]]:
+    """巡护船艇按缺口回执继续办理分配。"""
+    if store.find("vehicle", entry_id) is None:
+        raise HTTPException(status_code=404, detail=f"船艇记录 {entry_id} 不存在或已归档")
+    return VehicleService().vessel_gap_queue(shift=shift)
+
+
+@router.get("/vessel-gap")
+def list_vessel_gaps(
+    dispatch_id: int | None = Query(default=None),
+    station: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    shift: str | None = Query(default=None),
+    include_resolved: bool = Query(default=True),
+) -> dict[str, Any]:
+    items = vessel_gap_service.list_receipts(
+        dispatch_id=dispatch_id,
+        station=station,
+        state=state,
+        shift=shift,
+        include_resolved=include_resolved,
+    )
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/vessel-gap/{receipt_id}")
+def get_vessel_gap(receipt_id: int) -> dict[str, Any]:
+    receipt = vessel_gap_service.get_receipt(receipt_id)
+    if receipt is None:
+        raise HTTPException(status_code=404, detail=f"回执 {receipt_id} 不存在")
+    return vessel_gap_service.present(receipt)
+
+
+@router.post("/dispatch/{entry_id}/vessel-gap")
+def create_vessel_gap(
+    entry_id: int,
+    station: str = Query(default=""),
+    window: str | None = Query(default=None),
+    operator: str = Query(default=""),
+    shift: str = Query(default=""),
+) -> ActionResult:
+    """为无船巡护申请生成船艇缺口回执。"""
+    receipt, message = vessel_gap_service.create_receipt(
+        dispatch_id=entry_id,
+        station=station,
+        window_text=window,
+        operator=operator,
+        shift=shift,
+    )
+    return ActionResult(ok=receipt is not None, message=message, entry=receipt)
+
+
+@router.post("/vessel-gap/{receipt_id}/check")
+def check_vessel_gap(receipt_id: int) -> ActionResult:
+    receipt, message = vessel_gap_service.check(receipt_id)
+    return ActionResult(ok=receipt is not None, message=message, entry=receipt)
+
+
+@router.post("/vessel-gap/{receipt_id}/assign")
+def assign_vessel_gap(receipt_id: int, payload: dict[str, Any]) -> ActionResult:
+    """正式承诺船号；同一船在重叠时段只能承诺给一个任务。"""
+    receipt, message, ok = vessel_gap_service.assign(
+        receipt_id,
+        vessel_id=payload.get("vessel_id"),
+        vessel_no=payload.get("vessel_no"),
+        operator=str(payload.get("operator") or ""),
+        shift=str(payload.get("shift") or ""),
+    )
+    return ActionResult(ok=ok, message=message, entry=receipt)
 
 
 @router.get("/{module}", response_model=PageResult[dict])

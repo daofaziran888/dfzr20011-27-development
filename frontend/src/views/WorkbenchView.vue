@@ -26,6 +26,13 @@
       </article>
     </div>
 
+    <VesselGapBoard
+      v-if="meta.key === 'dispatch' || meta.key === 'vehicle'"
+      ref="gapBoard"
+      :mode="meta.key === 'vehicle' ? 'vehicle' : 'dispatch'"
+      @refresh="reload"
+    />
+
     <p class="status-legend">
       <span v-for="item in statusSummary" :key="item.status" class="legend-item">
         {{ item.status }}：{{ item.count }}
@@ -64,6 +71,15 @@
             >
               {{ action }}
             </button>
+            <button
+              v-if="meta.key === 'dispatch'"
+              class="link"
+              type="button"
+              :data-testid="`gap-view-${row.id}`"
+              @click="viewGap(row)"
+            >
+              查看船艇缺口
+            </button>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -92,6 +108,7 @@
 
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
+      <span v-if="noticeMessage" class="gap-notice" data-testid="action-notice">{{ noticeMessage }}</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
     </footer>
   </section>
@@ -108,6 +125,7 @@ import {
   runAction as applyAction,
 } from '@/api/backend-service'
 import type { EntryRow } from '@/data/types'
+import VesselGapBoard from '@/views/VesselGapBoard.vue'
 import { enqueueOffline, isOnline, getOfflineQueue, syncOfflineQueue } from '@/utils/offline-queue'
 
 const props = defineProps<{ moduleKey: string }>()
@@ -115,6 +133,7 @@ const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
+const noticeMessage = ref('')
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
@@ -185,12 +204,29 @@ async function submitCreate() {
   }
 }
 
+const gapBoard = ref<InstanceType<typeof VesselGapBoard> | null>(null)
+
+async function viewGap(row: EntryRow) {
+  errorMessage.value = ''
+  noticeMessage.value = ''
+  try {
+    await gapBoard.value?.openDetail(Number(row.id))
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '船艇缺口回执读取失败'
+  }
+}
+
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  noticeMessage.value = ''
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
     if (!result.ok) throw new Error(result.message)
     await reload()
+    await gapBoard.value?.refreshAll()
+    if (action.includes('缺口回执') || action === '派发任务' || action === '同步回航') {
+      noticeMessage.value = result.message
+    }
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
   }
